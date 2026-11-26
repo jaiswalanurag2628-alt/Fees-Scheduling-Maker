@@ -13,9 +13,10 @@ body{font-family:'Inter',system-ui,sans-serif;background:#f8fafc;color:#1e293b}
 .hdr{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:18px 24px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
 .logo{width:42px;height:42px;border-radius:10px;background:#6366f1;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:18px}
 .badge-v{background:#eef2ff;border:1px solid #c7d2fe;border-radius:6px;padding:4px 10px;font-size:11px;font-weight:700;color:#4f46e5}
-.api-box{display:flex;align-items:center;gap:8px}
-.api-inp{background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:7px 12px;font-size:12px;width:240px;outline:none}
+.api-box{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.api-inp{background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:7px 12px;font-size:12px;width:220px;outline:none}
 .api-inp:focus{border-color:#6366f1;background:#fff}
+.model-sel{background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:7px 10px;font-size:12px;color:#1e293b;outline:none;font-weight:600}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px}
 .stat{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;text-align:center}
 .stat-n{font-size:1.5rem;font-weight:700;color:#6366f1;line-height:1}
@@ -62,11 +63,16 @@ body{font-family:'Inter',system-ui,sans-serif;background:#f8fafc;color:#1e293b}
       <div class="logo">&lt;/&gt;</div>
       <div>
         <div style="font-size:16px;font-weight:700;color:#1e293b">ERP Fee Automation Studio</div>
-        <div style="font-size:12px;color:#64748b">Excel + ERP Screenshot Auto-Compiler · v62 (Gemini 3.8 Flash)</div>
+        <div style="font-size:12px;color:#64748b">Excel + ERP Screenshot Auto-Compiler · v63 (Auto-Fallback)</div>
       </div>
     </div>
     <div class="api-box">
-      <input type="password" id="geminiKey" class="api-inp" placeholder="Paste Gemini API Key (Saved Locally)" onchange="saveApiKey()">
+      <select id="modelSelect" class="model-sel" title="Primary AI Model (auto-falls back if busy)">
+        <option value="gemini-3.8-flash">Auto (3.8 Flash → Fallback)</option>
+        <option value="gemini-3.8-flash-lite">Gemini 3.8 Flash-Lite (Fast)</option>
+        <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+      </select>
+      <input type="password" id="geminiKey" class="api-inp" placeholder="Paste Gemini API Key" onchange="saveApiKey()">
       <span class="badge-v">Tampermonkey</span>
     </div>
   </div>
@@ -130,7 +136,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:#f8fafc;color:#1e293b}
             <span class="tdot" style="background:#ef4444"></span>
             <span class="tdot" style="background:#f59e0b"></span>
             <span class="tdot" style="background:#10b981"></span>
-            <span style="font-size:11px;color:#94a3b8;margin-left:8px;font-family:monospace">ERP_Fee_Filler_v62.user.js</span>
+            <span style="font-size:11px;color:#94a3b8;margin-left:8px;font-family:monospace">ERP_Fee_Filler_v63.user.js</span>
           </div>
           <textarea class="term-out" id="scriptOutput" readonly spellcheck="false"></textarea>
         </div>
@@ -272,6 +278,54 @@ function toggleCustomGrid(id) {
   document.getElementById(`dt-${id}`).classList.toggle('hidden', val === 'custom');
 }
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function callGeminiWithFallback(apiKey, payload) {
+  const selected = document.getElementById('modelSelect').value;
+  const fallbackOrder = [
+    selected,
+    'gemini-3.8-flash-lite',
+    'gemini-2.5-pro',
+    'gemini-3.8-flash'
+  ].filter((v, i, a) => a.indexOf(v) === i);
+
+  let lastError = null;
+
+  for (const model of fallbackOrder) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      setStatus(`Calling ${model} (Attempt ${attempt}/2)...`);
+      try {
+        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const json = await resp.json();
+
+        if (resp.ok) {
+          return { json, usedModel: model };
+        }
+
+        const msg = json.error?.message || `HTTP ${resp.status}`;
+        lastError = new Error(`[${model}] ${msg}`);
+
+        // If high demand / overloaded (503/429), wait briefly before retrying or switching model
+        if (resp.status === 503 || resp.status === 429 || msg.toLowerCase().includes('high demand') || msg.toLowerCase().includes('overloaded')) {
+          await sleep(1800 * attempt);
+          continue;
+        } else {
+          // Non-transient error (e.g., model not found), jump immediately to next fallback model
+          break;
+        }
+      } catch (netErr) {
+        lastError = netErr;
+        await sleep(1200);
+      }
+    }
+  }
+  throw lastError || new Error('All Gemini models are currently busy. Please wait 30 seconds and try again.');
+}
+
 async function runAiAutoBuild() {
   const apiKey = document.getElementById('geminiKey').value.trim();
   if (!apiKey) {
@@ -285,15 +339,14 @@ async function runAiAutoBuild() {
 
   const btn = document.getElementById('btnAutoExtract');
   btn.disabled = true;
-  btn.textContent = '⏳ Analyzing Excel & ERP Screenshot with AI...';
-  setStatus('Reading ERP table headers, installments, and mapping Excel class fees...');
+  btn.textContent = '⏳ Analyzing Excel & ERP Screenshot...';
 
   const prompt = `You are an ERP Fee Automation parser. Analyze the attached ERP screenshot and the CSV/Excel fee table below.
 1. From the ERP screenshot, extract:
    - "timeline": exact list of row labels (e.g., ["April","May","June","July","August","September","October","November","December","January","February","March"] or ["Installment I","Installment II"]).
    - "columns": exact fee column headers visible in the ERP screenshot (e.g., ["Composite Fee","Admission Fee","Examination Fee","Caution Money"]).
 2. Map the Excel fee table to those exact ERP column headers for every class.
-   - Notice if April has a different Composite/Tuition fee than May-March, store per-term or { "first": number, "rest": number } values per class and column!
+   - Notice if April has a different Composite/Tuition fee than May-March, store { "first": number, "rest": number } values per class and column!
    - Respect NEW vs OLD student rules mentioned in the Excel sheet (e.g. Admission Fee for NEW only, Caution Money only for specific classes or NEW/OLD students).
 
 Return ONLY valid JSON (no markdown fences) matching this exact schema:
@@ -321,45 +374,35 @@ Return ONLY valid JSON (no markdown fences) matching this exact schema:
 EXCEL DATA:
 ${uploadedExcelText}`;
 
+  const payload = {
+    contents: [{
+      parts: [
+        { text: prompt },
+        { inline_data: { mime_type: uploadedImageMime, data: uploadedImageBase64 } }
+      ]
+    }],
+    generationConfig: { responseMimeType: "application/json" }
+  };
+
   try {
-    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{
-          parts: [
-            { text: prompt },
-            { inline_data: { mime_type: uploadedImageMime, data: uploadedImageBase64 } }
-          ]
-        }],
-        generationConfig: { responseMimeType: "application/json" }
-      })
-    });
-
-    const json = await resp.json();
-    if (!resp.ok) throw new Error(json.error?.message || 'Gemini API error');
-
+    const { json, usedModel } = await callGeminiWithFallback(apiKey, payload);
     const rawText = json.candidates[0].content.parts[0].text;
     const parsed = JSON.parse(rawText);
 
-    // 1. Update Timeline
     if (Array.isArray(parsed.timeline) && parsed.timeline.length > 0) {
       CURRENT_TIMELINE = parsed.timeline;
       document.getElementById('timelineInput').value = parsed.timeline.join(', ');
     }
 
-    // 2. Populate Column Rules UI
     document.getElementById('col-list').innerHTML = '';
     if (Array.isArray(parsed.columnRules)) {
       parsed.columnRules.forEach(r => addRow(r));
     }
 
-    // 3. Populate Class Matrix JSON
     document.getElementById('matrixJsonInput').value = JSON.stringify(parsed.classMatrix, null, 2);
 
-    // 4. Auto-Compile Script
     compileTampermonkeyScript(false);
-    setStatus('✅ Extraction complete! Review the generated Tampermonkey script on the right.');
+    setStatus(`✅ Extraction complete using ${usedModel}! Copy your script from the right panel.`);
   } catch (err) {
     setStatus('Error: ' + err.message, true);
   } finally {
@@ -406,9 +449,9 @@ function compileTampermonkeyScript(userClicked) {
   });
 
   const script = `// ==UserScript==
-// @name         ERP Fee Filler - Auto-Compiled v62
+// @name         ERP Fee Filler - Auto-Compiled v63
 // @namespace    http://tampermonkey.net/
-// @version      62.0
+// @version      63.0
 // @description  Auto-generated ERP Fee Filler from Excel + Screenshot
 // @match        *://*/*
 // @grant        none
