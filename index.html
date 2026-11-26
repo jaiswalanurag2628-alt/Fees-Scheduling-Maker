@@ -62,7 +62,7 @@ body{font-family:'Inter',system-ui,sans-serif;background:#f8fafc;color:#1e293b}
       <div class="logo">&lt;/&gt;</div>
       <div>
         <div style="font-size:16px;font-weight:700;color:#1e293b">ERP Fee Automation Studio</div>
-        <div style="font-size:12px;color:#64748b">Excel + ERP Screenshot Auto-Compiler · v62</div>
+        <div style="font-size:12px;color:#64748b">Excel + ERP Screenshot Auto-Compiler · v62 (Gemini 3.8 Flash)</div>
       </div>
     </div>
     <div class="api-box">
@@ -322,7 +322,7 @@ EXCEL DATA:
 ${uploadedExcelText}`;
 
   try {
-    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
+    const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(apiKey)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
